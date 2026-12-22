@@ -128,7 +128,7 @@ class WakeWordService : Service() {
         override fun onError(error: Int) {
             listening = false
             val delay =
-                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) 4_000 else 700
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) 4_000L else 700L
             scheduleRestart(delay)
         }
 
