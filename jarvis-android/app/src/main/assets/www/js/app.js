@@ -26,6 +26,7 @@
     baseUrl: "", // used only for custom
     voiceReplies: true,
     voiceName: "", // speechSynthesis voice name
+    wakeEnabled: true, // Android: always-on wake word ("Jarvis")
     ghToken: "",
     ghRepo: "jarvis-project",
     ghBranch: "main",
@@ -96,7 +97,7 @@ Keep answers concise but useful. Format clearly.`;
   // All providers below expose an OpenAI-compatible /chat/completions endpoint.
   const PROVIDERS = {
     openai:     { name: "OpenAI",        base: "https://api.openai.com/v1",                  model: "gpt-4o-mini" },
-    gemini:     { name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+    gemini:     { name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.5-flash-lite" },
     openrouter: { name: "OpenRouter",    base: "https://openrouter.ai/api/v1",               model: "openai/gpt-4o-mini" },
     groq:       { name: "Groq",          base: "https://api.groq.com/openai/v1",             model: "llama-3.3-70b-versatile" },
     deepseek:   { name: "DeepSeek",      base: "https://api.deepseek.com/v1",                model: "deepseek-chat" },
@@ -129,7 +130,8 @@ Keep answers concise but useful. Format clearly.`;
     const modelEl = $("ai-model");
     if (def.base && baseEl) baseEl.value = def.base;
     if (!def.model || !modelEl) return;
-    const knownDefaults = Object.keys(PROVIDERS).map((k) => PROVIDERS[k].model).filter(Boolean);
+    const knownDefaults = Object.keys(PROVIDERS).map((k) => PROVIDERS[k].model).filter(Boolean)
+      .concat(["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]);
     const cur = modelEl.value.trim();
     if (!cur || knownDefaults.indexOf(cur) !== -1) modelEl.value = def.model;
   }
@@ -204,6 +206,7 @@ Keep answers concise but useful. Format clearly.`;
     $("ai-model").value = config.model || (PROVIDERS[config.provider] || PROVIDERS.openai).model;
     $("ai-base").value = config.baseUrl || (PROVIDERS[config.provider] || PROVIDERS.openai).base;
     $("voice-replies").checked = !!config.voiceReplies;
+    $("wake-enabled").checked = config.wakeEnabled !== false;
     void def;
   }
   function readSettingsForm() {
@@ -213,6 +216,7 @@ Keep answers concise but useful. Format clearly.`;
     config.model = $("ai-model").value.trim() || def.model;
     config.baseUrl = $("ai-base").value.trim() || def.base;
     config.voiceReplies = $("voice-replies").checked;
+    config.wakeEnabled = $("wake-enabled").checked;
     const vs = $("voice-select");
     config.voiceName = vs.value || "";
     saveConfig();
@@ -1473,6 +1477,9 @@ Keep answers concise but useful. Format clearly.`;
             baseUrl: config.baseUrl,
           }));
         } catch {}
+      }
+      if (bridge && typeof bridge.saveWake === "function") {
+        try { bridge.saveWake(config.wakeEnabled !== false); } catch {}
       }
       $("settings-status").textContent = "Settings saved.";
       $("settings-status").className = "status ok";

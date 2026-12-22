@@ -29,7 +29,7 @@
         <label>AI Provider</label>
         <select id="ai-provider">
           <option value="openai">OpenAI — gpt-4o-mini</option>
-          <option value="gemini">Google Gemini — gemini-2.5-flash</option>
+          <option value="gemini">Google Gemini — gemini-3.5-flash-lite</option>
           <option value="openrouter">OpenRouter — many models</option>
           <option value="groq">Groq — llama-3.3-70b (very fast)</option>
           <option value="deepseek">DeepSeek — deepseek-chat</option>
@@ -54,6 +54,14 @@
       <div class="field">
         <label>API Base URL (auto-filled)</label>
         <input id="ai-base" placeholder="https://api.openai.com/v1" spellcheck="false" />
+      </div>
+
+      <div class="field">
+        <label>Wake word (Android app)</label>
+        <div class="toggle-row">
+          <input type="checkbox" id="wake-enabled" />
+          <label for="wake-enabled" class="toggle-label">Say "Jarvis" anytime — keeps the mic on while the app is closed. Turn off for a completely silent mic.</label>
+        </div>
       </div>
 
       <div class="field voice-field">

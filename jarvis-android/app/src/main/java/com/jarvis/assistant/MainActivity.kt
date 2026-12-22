@@ -104,6 +104,7 @@ class MainActivity : Activity() {
      * "Display over other apps" (SYSTEM_ALERT_WINDOW).
      */
     private fun enableWakeWord() {
+        if (!Prefs.wakeEnabled(this)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             Toast.makeText(
                 this,
@@ -131,8 +132,10 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
-        // App fully hidden -> wake word "Jarvis" works again.
-        WakeWordService.resume()
+        // App fully hidden -> wake word "Jarvis" works again (if enabled).
+        // If disabled: stop the service completely so the mic is OFF when closed.
+        if (Prefs.wakeEnabled(this)) WakeWordService.resume()
+        else WakeWordService.stop(this)
     }
 
     override fun onBackPressed() {
@@ -208,6 +211,16 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun stopWake() {
             WakeWordService.stop(this@MainActivity)
+        }
+
+        /** Web Settings toggle: turn the always-on wake word (and its mic) on/off. */
+        @JavascriptInterface
+        fun saveWake(enabled: Boolean) {
+            Prefs.setWakeEnabled(this@MainActivity, enabled)
+            runOnUiThread {
+                if (enabled) enableWakeWord()
+                else WakeWordService.stop(this@MainActivity)
+            }
         }
 
         // ---------------- voice output (native TTS) ----------------

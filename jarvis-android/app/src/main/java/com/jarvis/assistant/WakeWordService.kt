@@ -87,6 +87,7 @@ class WakeWordService : Service() {
     private var destroyed = false
     private var failStreak = 0
     private var sessionStartedAt = 0L
+    private var pendingWake: String? = null
     private val handler = Handler(Looper.getMainLooper())
     private val wakeRegex = Regex("\\bjarvis\\b", RegexOption.IGNORE_CASE)
 
@@ -114,6 +115,7 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         destroyed = true
         instance = null
+        pendingWake = null
         handler.removeCallbacksAndMessages(null)
         destroyRecognizer()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -154,11 +156,11 @@ class WakeWordService : Service() {
                 // stays steady instead of flickering on/off every second.
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    5_000L
+                    2_500L
                 )
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    3_500L
+                    1_500L
                 )
             })
         } catch (e: Exception) {
@@ -167,20 +169,69 @@ class WakeWordService : Service() {
         }
     }
 
-    private val listener = object : RecognitionListener {
-        override fun onPartialResults(partialResults: Bundle?) = maybeWake(partialResults)
-        override fun onResults(results: Bundle?) = maybeWake(results)
+    /** Fallback if the recognizer never delivers a final result after the wake word. */
+    private val finalizeWake = Runnable {
+        val heard = pendingWake
+        pendingWake = null
+        openHud(heard ?: "")
+    }
 
-        private fun maybeWake(bundle: Bundle?) {
-            val text = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull() ?: return
+    private fun textOf(bundle: Bundle?): String? =
+        bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+
+    /**
+     * Strips the wake word and leading filler: "Hey Jarvis, open youtube"
+     * -> "open youtube".
+     */
+    private fun stripWake(raw: String): String {
+        var s = raw.replace(wakeRegex, " ")
+        s = s.replace(
+            Regex("""^(?:\s*\b(?:hey|hi|hello|ok|okay|yo|please|jarvis)\b[,.!? ]*)+""", RegexOption.IGNORE_CASE),
+            " "
+        )
+        return s.replace(Regex("""[,.!?]+$"""), "").trim()
+    }
+
+    /** Opens the HUD; if the user said the command in the same breath, runs it automatically. */
+    private fun openHud(raw: String) {
+        listening = false
+        pendingWake = null
+        handler.removeCallbacks(finalizeWake)
+        handler.removeCallbacks(restartRunnable)
+        handler.post {
+            destroyRecognizer()
+            val command = stripWake(raw)
+            if (command.isEmpty()) OverlayHud.show(this@WakeWordService)
+            else OverlayHud.showCommand(this@WakeWordService, command)
+        }
+    }
+
+    private val listener = object : RecognitionListener {
+        override fun onPartialResults(partialResults: Bundle?) {
+            val t = textOf(partialResults) ?: return
             failStreak = 0
-            if (wakeRegex.containsMatchIn(text)) {
+            // Keep listening after the wake word so the rest of the sentence
+            // ("Jarvis, what's the time?") is captured for automatic answering.
+            if (pendingWake != null || wakeRegex.containsMatchIn(t)) {
+                pendingWake = t
+                handler.removeCallbacks(finalizeWake)
+                handler.postDelayed(finalizeWake, 3_500)
+            }
+        }
+
+        override fun onResults(results: Bundle?) {
+            handler.removeCallbacks(finalizeWake)
+            val final = textOf(results)
+            val pending = pendingWake
+            if (pending != null || (final != null && wakeRegex.containsMatchIn(final))) {
+                openHud(if (!final.isNullOrBlank()) final else pending ?: "")
+            } else {
+                // Normal session end with no wake word: KEEP THE LOOP ALIVE.
+                // (Previously this path never restarted - the wake loop died here.)
+                pendingWake = null
                 listening = false
-                handler.post {
-                    destroyRecognizer()
-                    OverlayHud.show(this@WakeWordService)
-                }
+                failStreak = 0
+                scheduleRestart(500)
             }
         }
 
@@ -188,6 +239,13 @@ class WakeWordService : Service() {
             listening = false
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 stopSelf()
+                return
+            }
+            // We already heard the wake word - answer with it even if the
+            // recognizer errors out mid-sentence.
+            if (pendingWake != null) {
+                handler.removeCallbacks(finalizeWake)
+                finalizeWake.run()
                 return
             }
             // Exponential backoff: quick consecutive failures (speech timeout,

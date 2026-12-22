@@ -28,4 +28,8 @@ object Prefs {
     fun provider(c: Context): String = sp(c).getString("provider", "openai") ?: "openai"
     fun baseUrl(c: Context): String = sp(c).getString("baseUrl", "") ?: ""
     fun voiceReplies(c: Context): Boolean = sp(c).getBoolean("voiceReplies", true)
+    fun wakeEnabled(c: Context): Boolean = sp(c).getBoolean("wakeEnabled", true)
+    fun setWakeEnabled(c: Context, enabled: Boolean) {
+        sp(c).edit().putBoolean("wakeEnabled", enabled).apply()
+    }
 }

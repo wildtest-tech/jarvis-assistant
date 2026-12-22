@@ -58,7 +58,12 @@ object OverlayHud {
 
     // ---------------------------------------------------------------- show / hide
 
-    fun show(context: Context) {
+    fun show(context: Context) = showInternal(context, null)
+
+    /** Wake word heard together with the command -> answers automatically. */
+    fun showCommand(context: Context, command: String) = showInternal(context, command)
+
+    private fun showInternal(context: Context, command: String?) {
         if (root != null) return
         val app = context.applicationContext
         appCtx = app
@@ -84,7 +89,20 @@ object OverlayHud {
         }
         root = layout
         ensureTts(app)
-        startCommandListen(app)
+        if (command != null) {
+            // Same-breath command ("Jarvis, what's the time?") -> answer now.
+            statusView?.text = "YOU: ${command.take(60)}"
+            answerView?.text = "…"
+            handleCommand(app, command)
+        } else {
+            // Bare "Jarvis" -> acknowledge, then listen for the command.
+            val voiced = Prefs.voiceReplies(app)
+            if (voiced) speak("Yes?")
+            handler.postDelayed(
+                { if (root != null) startCommandListen(app) },
+                if (voiced) 1_200L else 400L
+            )
+        }
     }
 
     fun hide() {
@@ -102,8 +120,8 @@ object OverlayHud {
             tts?.stop()
         } catch (_: Exception) {
         }
-        // Resume the always-on wake-word loop.
-        WakeWordService.start(app)
+        // Resume the always-on wake-word loop (unless the user turned it off).
+        if (Prefs.wakeEnabled(app)) WakeWordService.start(app)
     }
 
     // ---------------------------------------------------------------- layout
