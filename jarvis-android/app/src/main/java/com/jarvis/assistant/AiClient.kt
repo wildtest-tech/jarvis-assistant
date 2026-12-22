@@ -33,11 +33,20 @@ object AiClient {
                 if (key.isBlank()) {
                     "No API key configured. Open the J.A.R.V.I.S. app, go to Settings, and add your key."
                 } else {
-                    val url = when (Prefs.provider(context)) {
-                        "openrouter" -> "https://openrouter.ai/api/v1/chat/completions"
-                        "custom" -> Prefs.baseUrl(context).trimEnd('/') + "/chat/completions"
-                        else -> "https://api.openai.com/v1/chat/completions"
+                    // Base URL is auto-filled by the web settings; fall back per provider.
+                    val base = Prefs.baseUrl(context).trimEnd('/').ifBlank {
+                        when (Prefs.provider(context)) {
+                            "gemini" -> "https://generativelanguage.googleapis.com/v1beta/openai"
+                            "openrouter" -> "https://openrouter.ai/api/v1"
+                            "groq" -> "https://api.groq.com/openai/v1"
+                            "deepseek" -> "https://api.deepseek.com/v1"
+                            "mistral" -> "https://api.mistral.ai/v1"
+                            "together" -> "https://api.together.xyz/v1"
+                            "cerebras" -> "https://api.cerebras.ai/v1"
+                            else -> "https://api.openai.com/v1"
+                        }
                     }
+                    val url = base + "/chat/completions"
 
                     val messages = JSONArray().apply {
                         put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))

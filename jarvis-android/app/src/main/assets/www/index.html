@@ -28,16 +28,22 @@
       <div class="field">
         <label>AI Provider</label>
         <select id="ai-provider">
-          <option value="openai">OpenAI (gpt-4o-mini / gpt-3.5-turbo)</option>
-          <option value="openrouter">OpenRouter (many models)</option>
+          <option value="openai">OpenAI — gpt-4o-mini</option>
+          <option value="gemini">Google Gemini — gemini-2.5-flash</option>
+          <option value="openrouter">OpenRouter — many models</option>
+          <option value="groq">Groq — llama-3.3-70b (very fast)</option>
+          <option value="deepseek">DeepSeek — deepseek-chat</option>
+          <option value="mistral">Mistral — mistral-large</option>
+          <option value="together">Together AI — Llama 3.3 70B</option>
+          <option value="cerebras">Cerebras — llama3.3-70b</option>
           <option value="custom">Custom OpenAI-compatible endpoint</option>
         </select>
       </div>
 
       <div class="field">
         <label>API Key</label>
-        <input type="password" id="ai-key" placeholder="sk-…" autocomplete="off" />
-        <span class="key-note">Stored locally on this device only.</span>
+        <input type="password" id="ai-key" placeholder="AIza… / gsk_… / sk-…" autocomplete="off" />
+        <span class="key-note">Stored locally on this device only. Paste a key and the provider, base URL and model fill in automatically.</span>
       </div>
 
       <div class="field">
@@ -46,8 +52,8 @@
       </div>
 
       <div class="field">
-        <label>API Base URL (custom only)</label>
-        <input id="ai-base" placeholder="https://api.openai.com/v1" />
+        <label>API Base URL (auto-filled)</label>
+        <input id="ai-base" placeholder="https://api.openai.com/v1" spellcheck="false" />
       </div>
 
       <div class="field voice-field">

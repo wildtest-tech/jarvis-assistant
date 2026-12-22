@@ -92,6 +92,47 @@ Keep answers concise but useful. Format clearly.`;
   let voices = [];
   let currentUtterance = null;
   const bridge = window.JarvisBridge || null; // native Android app bridge (may be null in a plain browser)
+
+  // All providers below expose an OpenAI-compatible /chat/completions endpoint.
+  const PROVIDERS = {
+    openai:     { name: "OpenAI",        base: "https://api.openai.com/v1",                  model: "gpt-4o-mini" },
+    gemini:     { name: "Google Gemini", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+    openrouter: { name: "OpenRouter",    base: "https://openrouter.ai/api/v1",               model: "openai/gpt-4o-mini" },
+    groq:       { name: "Groq",          base: "https://api.groq.com/openai/v1",             model: "llama-3.3-70b-versatile" },
+    deepseek:   { name: "DeepSeek",      base: "https://api.deepseek.com/v1",                model: "deepseek-chat" },
+    mistral:    { name: "Mistral",       base: "https://api.mistral.ai/v1",                  model: "mistral-large-latest" },
+    together:   { name: "Together AI",   base: "https://api.together.xyz/v1",                model: "meta-llama/Llama-3.3-70B-Instruct-Turbo" },
+    cerebras:   { name: "Cerebras",      base: "https://api.cerebras.ai/v1",                 model: "llama3.3-70b" },
+    custom:     { name: "Custom",        base: "",                                           model: "" },
+  };
+
+  /** Guess the provider from the shape of the API key. */
+  function detectProvider(key) {
+    if (!key) return null;
+    if (/^AIza/.test(key)) return "gemini";                 // Google AI Studio keys
+    if (/^gsk_/.test(key)) return "groq";
+    if (/^sk-or-v?1?-/.test(key)) return "openrouter";
+    if (/^csk-/.test(key)) return "cerebras";
+    if (/^sk-proj-|^sk-svcacct-|^sk-/.test(key)) {
+      // plain OpenAI-style key: only claim it when the user hasn't already picked a sk- provider
+      const cur = $("ai-provider") ? $("ai-provider").value : "openai";
+      return (cur === "custom" || cur === "openai" || !PROVIDERS[cur]) ? "openai" : null;
+    }
+    return null;
+  }
+
+  /** Fill the base URL / model fields from the selected provider (never clobbers a hand-typed model). */
+  function applyProviderDefaults(provider) {
+    const def = PROVIDERS[provider];
+    if (!def) return;
+    const baseEl = $("ai-base");
+    const modelEl = $("ai-model");
+    if (def.base && baseEl) baseEl.value = def.base;
+    if (!def.model || !modelEl) return;
+    const knownDefaults = Object.keys(PROVIDERS).map((k) => PROVIDERS[k].model).filter(Boolean);
+    const cur = modelEl.value.trim();
+    if (!cur || knownDefaults.indexOf(cur) !== -1) modelEl.value = def.model;
+  }
   let appList = [];       // installed Android apps (via bridge)
   let lastProject = loadProject(); // last Builder output
 
@@ -157,17 +198,20 @@ Keep answers concise but useful. Format clearly.`;
     localStorage.setItem(STORAGE.config, JSON.stringify(config));
   }
   function syncSettingsForm() {
-    $("ai-provider").value = config.provider || "openai";
+    const def = PROVIDERS[$("ai-provider").value] || null;
+    $("ai-provider").value = PROVIDERS[config.provider] ? config.provider : "openai";
     $("ai-key").value = config.apiKey || "";
-    $("ai-model").value = config.model || "gpt-4o-mini";
-    $("ai-base").value = config.baseUrl || "";
+    $("ai-model").value = config.model || (PROVIDERS[config.provider] || PROVIDERS.openai).model;
+    $("ai-base").value = config.baseUrl || (PROVIDERS[config.provider] || PROVIDERS.openai).base;
     $("voice-replies").checked = !!config.voiceReplies;
+    void def;
   }
   function readSettingsForm() {
     config.provider = $("ai-provider").value;
     config.apiKey = $("ai-key").value.trim();
-    config.model = $("ai-model").value.trim() || "gpt-4o-mini";
-    config.baseUrl = $("ai-base").value.trim();
+    const def = PROVIDERS[config.provider] || PROVIDERS.openai;
+    config.model = $("ai-model").value.trim() || def.model;
+    config.baseUrl = $("ai-base").value.trim() || def.base;
     config.voiceReplies = $("voice-replies").checked;
     const vs = $("voice-select");
     config.voiceName = vs.value || "";
@@ -175,11 +219,9 @@ Keep answers concise but useful. Format clearly.`;
   }
 
   function getApiEndpoint() {
-    if (config.provider === "openrouter") return "https://openrouter.ai/api/v1/chat/completions";
-    if (config.provider === "custom" && config.baseUrl) {
-      return config.baseUrl.replace(/\/$/, "") + "/chat/completions";
-    }
-    return "https://api.openai.com/v1/chat/completions";
+    const def = PROVIDERS[config.provider] || PROVIDERS.openai;
+    const base = (config.baseUrl || def.base).replace(/\/$/, "");
+    return base + "/chat/completions";
   }
 
   // ---------- HISTORY ----------
@@ -1421,6 +1463,27 @@ Keep answers concise but useful. Format clearly.`;
     // Command list
     $("btn-commands").addEventListener("click", openCommands);
     $("commands-close").addEventListener("click", closeCommands);
+
+    // AI provider auto-fill: choosing a provider or pasting a key
+    // fills in the base URL + default model automatically.
+    $("ai-provider").addEventListener("change", () => {
+      applyProviderDefaults($("ai-provider").value);
+      $("settings-status").textContent = "";
+    });
+    $("ai-key").addEventListener("input", () => {
+      const key = $("ai-key").value.trim();
+      const det = detectProvider(key);
+      const sel = $("ai-provider");
+      if (det && det !== sel.value && PROVIDERS[det]) {
+        sel.value = det;
+        applyProviderDefaults(det);
+        $("settings-status").textContent =
+          "Detected " + PROVIDERS[det].name + " — base URL and model auto-filled.";
+      } else if (key) {
+        const baseEl = $("ai-base");
+        if (!baseEl.value.trim() || !$("ai-model").value.trim()) applyProviderDefaults(sel.value);
+      }
+    });
 
     // Builder
     $("builder-close").addEventListener("click", closeBuilder);
