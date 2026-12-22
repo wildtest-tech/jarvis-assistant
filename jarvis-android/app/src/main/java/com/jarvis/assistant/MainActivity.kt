@@ -8,12 +8,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import java.util.Locale
 
 /**
  * Hosts the J.A.R.V.I.S. web HUD (assets/www) and bridges it to native features:
@@ -26,6 +29,8 @@ class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private val reqMic = 4101
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,6 +54,13 @@ class MainActivity : Activity() {
                     if (wanted.isNotEmpty()) request.grant(wanted) else request.deny()
                 }
             }
+        }
+
+        // Native TTS: the WebView has no speechSynthesis, so replies are
+        // spoken through Android's TextToSpeech engine via the bridge.
+        tts = TextToSpeech(this) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) tts?.language = Locale.US
         }
 
         webView.addJavascriptInterface(JarvisBridge(), "JarvisBridge")
@@ -112,6 +124,28 @@ class MainActivity : Activity() {
         if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
 
+    override fun onDestroy() {
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        super.onDestroy()
+    }
+
+    /** Called by the bridge when TTS finishes (or fails) so the HUD status resets. */
+    private fun notifySpeakEnd() {
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "window.__jarvisOnSpeakEnd && window.__jarvisOnSpeakEnd();",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- JS bridge
 
     inner class JarvisBridge {
@@ -159,6 +193,45 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun stopWake() {
             WakeWordService.stop(this@MainActivity)
+        }
+
+        // ---------------- voice output (native TTS) ----------------
+
+        /** Speaks Jarvis's reply aloud using the Android TTS engine. */
+        @JavascriptInterface
+        fun speak(text: String) {
+            runOnUiThread {
+                val engine = tts
+                if (!ttsReady || engine == null) {
+                    notifySpeakEnd()
+                    return@runOnUiThread
+                }
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) = notifySpeakEnd()
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) = notifySpeakEnd()
+                    override fun onError(utteranceId: String?, errorCode: Int) = notifySpeakEnd()
+                })
+                engine.speak(
+                    text,
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "jarvis-" + System.currentTimeMillis()
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun stopSpeak() {
+            runOnUiThread {
+                try {
+                    tts?.stop()
+                } catch (_: Exception) {
+                }
+                notifySpeakEnd()
+            }
         }
 
         // ---------------- system control ----------------

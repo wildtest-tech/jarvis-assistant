@@ -328,9 +328,21 @@ Keep answers concise but useful. Format clearly.`;
   }
 
   function speak(text) {
-    if (!config.voiceReplies || !synth || !text) return;
+    if (!config.voiceReplies || !text) return;
     // Don't read huge walls
     const toSpeak = text.length > 600 ? text.slice(0, 600) + "..." : text;
+    // Native Android app: the WebView does NOT implement speechSynthesis,
+    // so speak through the bridge's TextToSpeech. Browsers use the web API below.
+    if (bridge && typeof bridge.speak === "function") {
+      setStatus("SPEAKING", "Speaking...");
+      try {
+        bridge.speak(toSpeak);
+      } catch {
+        setStatus("STANDBY", "Awaiting input");
+      }
+      return;
+    }
+    if (!synth) return;
     try {
       synth.cancel();
       const u = new SpeechSynthesisUtterance(toSpeak);
@@ -353,8 +365,16 @@ Keep answers concise but useful. Format clearly.`;
   }
 
   function stopSpeaking() {
+    if (bridge && typeof bridge.stopSpeak === "function") {
+      try { bridge.stopSpeak(); } catch {}
+    }
     if (synth) try { synth.cancel(); } catch {}
   }
+
+  // The native app calls this when Android TTS finishes speaking.
+  window.__jarvisOnSpeakEnd = function () {
+    if (!isListening && !isThinking) setStatus("STANDBY", "Awaiting input");
+  };
 
   // ---------- SPEECH RECOGNITION ----------
   function setupSpeechRecognition() {
