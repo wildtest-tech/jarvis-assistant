@@ -1078,8 +1078,19 @@ Keep answers concise but useful. Format clearly.`;
   }
 
   // ---------------- panel helpers ----------------
-  function openBuilder() { closeSettings(); closeHistory(); closeCommands(); $("builder-panel").classList.remove("hidden"); }
-  function closeBuilder() { $("builder-panel").classList.add("hidden"); }
+  function openBuilder() {
+    closeSettings();
+    closeHistory();
+    closeCommands();
+    if (lastProject) {
+      try { $("build-frame").srcdoc = lastProject.html; } catch {}
+    }
+    $("builder-panel").classList.remove("hidden");
+  }
+  function closeBuilder() {
+    $("builder-panel").classList.add("hidden");
+    try { $("build-frame").srcdoc = "about:blank"; } catch {}
+  }
   function openDeploy() { closeSettings(); closeHistory(); closeCommands(); $("deploy-panel").classList.remove("hidden"); }
   function closeDeploy() { $("deploy-panel").classList.add("hidden"); }
   function openSystem() { closeSettings(); closeHistory(); closeCommands(); renderSystem(); $("system-panel").classList.remove("hidden"); }
@@ -1101,7 +1112,9 @@ Keep answers concise but useful. Format clearly.`;
 
   function renderProject() {
     if (!lastProject) return;
-    try { $("build-frame").srcdoc = lastProject.html; } catch {}
+    // Code view is always safe to fill (plain text). The preview iframe is only
+    // loaded when the Builder panel opens — running old generated code at app
+    // startup could hang the whole page if that code loops.
     $("build-code").textContent = lastProject.html.length > 40000
       ? lastProject.html.slice(0, 40000) + "\n… (view truncated — DOWNLOAD .HTML has the full file)"
       : lastProject.html;
@@ -1134,6 +1147,7 @@ Keep answers concise but useful. Format clearly.`;
       lastProject = { name: slug(clean), html, ts: Date.now() };
       localStorage.setItem(STORAGE.project, JSON.stringify(lastProject));
       renderProject();
+      try { $("build-frame").srcdoc = lastProject.html; } catch {}
       setBuildStatus("BUILD COMPLETE — " + lastProject.name + ".html (" + html.length + " bytes)", true);
       pushHistory("assistant", "Built project \"" + lastProject.name + ".html\" (" + html.length + " bytes). Preview, download, or post it from the Builder panel.", false);
       showResponse("Build complete: " + lastProject.name + ".html\n\nOpen the Builder panel to preview it, download the file, or post it to GitHub.");
@@ -1517,6 +1531,10 @@ Keep answers concise but useful. Format clearly.`;
       const pv = $("build-preview");
       pv.hidden = !pv.hidden;
       $("build-preview-toggle").textContent = pv.hidden ? "SHOW PREVIEW" : "HIDE PREVIEW";
+      // Unload the iframe while hidden so a looping preview can't freeze the page.
+      try {
+        $("build-frame").srcdoc = pv.hidden ? "about:blank" : (lastProject ? lastProject.html : "about:blank");
+      } catch {}
     });
     $("build-download").addEventListener("click", downloadProject);
     $("build-to-deploy").addEventListener("click", () => { closeBuilder(); openDeploy(); });

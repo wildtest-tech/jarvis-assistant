@@ -33,6 +33,22 @@ class WakeWordService : Service() {
         @Volatile
         private var instance: WakeWordService? = null
 
+        @Volatile
+        private var pauseRequested = false
+
+        /**
+         * Stops the wake loop while the app is open, so the in-app mic owns the
+         * speech recognizer. Two recognizers at once caused mic spam and freezes.
+         */
+        fun pause() {
+            pauseRequested = true
+            val s = instance ?: return
+            s.handler.post {
+                s.handler.removeCallbacks(s.restartRunnable)
+                s.destroyRecognizer()
+            }
+        }
+
         fun start(c: Context) {
             val intent = Intent(c, WakeWordService::class.java)
             try {
@@ -51,9 +67,12 @@ class WakeWordService : Service() {
 
         /** Resumes the wake loop without starting a new service (safe from background). */
         fun resume() {
+            pauseRequested = false
             val s = instance ?: return
             s.handler.post {
-                if (!s.destroyed && !s.listening && !OverlayHud.isVisible()) s.listenOnce()
+                if (!pauseRequested && !s.destroyed && !s.listening && !OverlayHud.isVisible()) {
+                    s.listenOnce()
+                }
             }
         }
 
@@ -72,7 +91,7 @@ class WakeWordService : Service() {
     private val wakeRegex = Regex("\\bjarvis\\b", RegexOption.IGNORE_CASE)
 
     private val restartRunnable = Runnable {
-        if (!listening && !OverlayHud.isVisible()) listenOnce()
+        if (!pauseRequested && !listening && !OverlayHud.isVisible()) listenOnce()
     }
 
     override fun onCreate() {
@@ -84,8 +103,9 @@ class WakeWordService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Resumes listening after the overlay hides (start() is called again then).
-        if (!listening && !OverlayHud.isVisible()) listenOnce()
+        // Resumes listening after the overlay hides (start() is called again then),
+        // but never while the app itself is open (pauseRequested).
+        if (!pauseRequested && !listening && !OverlayHud.isVisible()) listenOnce()
         return START_STICKY
     }
 
@@ -108,7 +128,7 @@ class WakeWordService : Service() {
     // ---------------------------------------------------------------- listening loop
 
     private fun listenOnce() {
-        if (destroyed || listening) return
+        if (destroyed || listening || pauseRequested) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             stopSelf()
             return

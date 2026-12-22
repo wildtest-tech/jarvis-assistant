@@ -121,6 +121,20 @@ class MainActivity : Activity() {
         WakeWordService.start(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // The in-app mic owns the speech recognizer while the app is open —
+        // running the wake loop at the same time caused mic spam and freezes.
+        WakeWordService.pause()
+        if (OverlayHud.isVisible()) OverlayHud.hide()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // App fully hidden -> wake word "Jarvis" works again.
+        WakeWordService.resume()
+    }
+
     override fun onBackPressed() {
         if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
@@ -198,10 +212,20 @@ class MainActivity : Activity() {
 
         // ---------------- voice output (native TTS) ----------------
 
+        private var lastSpeakText = ""
+        private var lastSpeakAt = 0L
+
         /** Speaks Jarvis's reply aloud using the Android TTS engine. */
         @JavascriptInterface
         fun speak(text: String) {
             runOnUiThread {
+                val now = System.currentTimeMillis()
+                if (text == lastSpeakText && now - lastSpeakAt < 1_500) {
+                    notifySpeakEnd()
+                    return@runOnUiThread
+                }
+                lastSpeakText = text
+                lastSpeakAt = now
                 val engine = tts
                 if (!ttsReady || engine == null) {
                     notifySpeakEnd()
