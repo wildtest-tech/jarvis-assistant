@@ -30,12 +30,30 @@ class WakeWordService : Service() {
         private const val CHANNEL_ID = "jarvis_wake"
         private const val NOTIF_ID = 42
 
+        @Volatile
+        private var instance: WakeWordService? = null
+
         fun start(c: Context) {
             val intent = Intent(c, WakeWordService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                c.startForegroundService(intent)
-            } else {
-                c.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    c.startForegroundService(intent)
+                } else {
+                    c.startService(intent)
+                }
+            } catch (e: Exception) {
+                // Android 12+ throws ForegroundServiceStartNotAllowedException when the
+                // floating HUD hides while the app is in the background. The service is
+                // already running in that case, so just resume the listening loop.
+                resume()
+            }
+        }
+
+        /** Resumes the wake loop without starting a new service (safe from background). */
+        fun resume() {
+            val s = instance ?: return
+            s.handler.post {
+                if (!s.destroyed && !s.listening && !OverlayHud.isVisible()) s.listenOnce()
             }
         }
 
@@ -46,6 +64,10 @@ class WakeWordService : Service() {
 
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
+    @Volatile
+    private var destroyed = false
+    private var failStreak = 0
+    private var sessionStartedAt = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val wakeRegex = Regex("\\bjarvis\\b", RegexOption.IGNORE_CASE)
 
@@ -55,6 +77,8 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
+        destroyed = false
         createChannel()
         startAsForeground()
     }
@@ -68,6 +92,8 @@ class WakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        destroyed = true
+        instance = null
         handler.removeCallbacksAndMessages(null)
         destroyRecognizer()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -82,6 +108,7 @@ class WakeWordService : Service() {
     // ---------------------------------------------------------------- listening loop
 
     private fun listenOnce() {
+        if (destroyed || listening) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             stopSelf()
             return
@@ -94,6 +121,7 @@ class WakeWordService : Service() {
             recognizer = r
             r.setRecognitionListener(listener)
             listening = true
+            sessionStartedAt = System.currentTimeMillis()
             r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -102,10 +130,20 @@ class WakeWordService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Keep the session open longer between words so the mic indicator
+                // stays steady instead of flickering on/off every second.
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    5_000L
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    3_500L
+                )
             })
         } catch (e: Exception) {
             listening = false
-            scheduleRestart(1_500)
+            scheduleRestart(2_000)
         }
     }
 
@@ -116,6 +154,7 @@ class WakeWordService : Service() {
         private fun maybeWake(bundle: Bundle?) {
             val text = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull() ?: return
+            failStreak = 0
             if (wakeRegex.containsMatchIn(text)) {
                 listening = false
                 handler.post {
@@ -127,13 +166,25 @@ class WakeWordService : Service() {
 
         override fun onError(error: Int) {
             listening = false
-            val delay =
-                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) 4_000L else 700L
+            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                stopSelf()
+                return
+            }
+            // Exponential backoff: quick consecutive failures (speech timeout,
+            // recognizer busy) slow the loop down instead of spamming the mic.
+            val quickFail = System.currentTimeMillis() - sessionStartedAt < 3_000
+            failStreak = if (quickFail) failStreak + 1 else 0
+            val delay = when {
+                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2_500L
+                else -> (700L * (1 shl failStreak.coerceAtMost(3))).coerceAtLeast(700L)
+            }
             scheduleRestart(delay)
         }
 
         override fun onEndOfSpeech() {}
-        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            sessionStartedAt = System.currentTimeMillis()
+        }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
