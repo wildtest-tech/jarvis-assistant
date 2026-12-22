@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">J.A.R.V.I.S.</string>
+    <string name="wake_channel">J.A.R.V.I.S. wake word</string>
+    <string name="wake_notification">Listening for "Jarvis" — say it anytime</string>
+</resources>

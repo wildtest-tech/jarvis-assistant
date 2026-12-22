@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#050a14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="apple-mobile-web-app-title" content="Jarvis" />
+  <link rel="manifest" href="manifest.json" />
+  <title>J.A.R.V.I.S.</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500;600;700&family=Rajdhani:wght@400;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="hud-bg" aria-hidden="true"></div>
+
+  <!-- SETTINGS / API CONFIG PANEL -->
+  <div id="settings-panel" class="panel settings-panel hidden">
+    <div class="panel-header">
+      <span class="panel-title">Jarvis Settings</span>
+      <button class="panel-close" id="settings-close" title="Close">✕</button>
+    </div>
+    <div class="panel-body">
+      <p class="hint">Jarvis needs an AI API key to answer anything you ask.</p>
+
+      <div class="field">
+        <label>AI Provider</label>
+        <select id="ai-provider">
+          <option value="openai">OpenAI (gpt-4o-mini / gpt-3.5-turbo)</option>
+          <option value="openrouter">OpenRouter (many models)</option>
+          <option value="custom">Custom OpenAI-compatible endpoint</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label>API Key</label>
+        <input type="password" id="ai-key" placeholder="sk-…" autocomplete="off" />
+        <span class="key-note">Stored locally on this device only.</span>
+      </div>
+
+      <div class="field">
+        <label>Model</label>
+        <input id="ai-model" placeholder="e.g. gpt-4o-mini" />
+      </div>
+
+      <div class="field">
+        <label>API Base URL (custom only)</label>
+        <input id="ai-base" placeholder="https://api.openai.com/v1" />
+      </div>
+
+      <div class="field voice-field">
+        <label>Voice Replies</label>
+        <div class="toggle-row">
+          <input type="checkbox" id="voice-replies" />
+          <label for="voice-replies" class="toggle-label">Speak answers aloud</label>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Voice (speech synthesis)</label>
+        <select id="voice-select"></select>
+      </div>
+
+      <div class="actions">
+        <button class="btn btn-primary" id="settings-save">Save & Connect</button>
+        <button class="btn btn-ghost" id="settings-clear">Clear Chat History</button>
+      </div>
+
+      <p class="status" id="settings-status"></p>
+    </div>
+  </div>
+
+  <!-- MAIN HUD -->
+  <main id="hud" class="hud">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-block">
+          <span class="brand-name">J.A.R.V.I.S.</span>
+          <span class="brand-sub">Just A Rather Very Intelligent System</span>
+        </div>
+      </div>
+      <div class="topbar-center">
+        <div class="jarvis-status" id="jarvis-status">STANDBY</div>
+        <div class="jarvis-sub" id="jarvis-sub">Awaiting input</div>
+      </div>
+      <div class="topbar-right">
+        <button class="icon-btn" id="btn-commands" title="Command list" aria-label="Command list">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>
+        </button>
+        <button class="icon-btn" id="btn-history" title="Logs" aria-label="Logs">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+        </button>
+        <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/><path d="M19.4 15a1 1 0 0 0 .2 1.8l.1.1a2 2 0 0 1-2.8 2.8l-.1-.1a1 1 0 0 0-1.8.2 1 1 0 0 0-.2.6V21a2 2 0 0 1-4 0v-.1a1 1 0 0 0-1.8-.2 1 1 0 0 0-1.8-.2l-.1.1a2 2 0 0 1-2.8-2.8l.1-.1a1 1 0 0 0-.2-1.8 1 1 0 0 0-.6-.2H3a2 2 0 0 1 0-4h.1a1 1 0 0 0 .2-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1 1 0 0 0 1.8-.2 1 1 0 0 0 .2-.6V3a2 2 0 0 1 4 0v.1a1 1 0 0 0 1.8.2 1 1 0 0 0 1.8.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1 1 0 0 0 .2 1.8 1 1 0 0 0 .6.2H21a2 2 0 0 1 0 4h-.1a1 1 0 0 0-.5.2z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- CENTRAL INTERACTION RING -->
+    <div class="ring-stage">
+      <div class="arc-reactor" id="arc-reactor">
+        <div class="ring ring-outer"></div>
+        <div class="ring ring-middle"></div>
+        <div class="ring ring-inner"></div>
+        <div class="ring-ticks" aria-hidden="true"></div>
+        <div class="ring-core" id="ring-core">
+          <div class="core-inner">
+            <div class="core-triangle"></div>
+          </div>
+        </div>
+        <button class="mic" id="mic" title="Tap to speak" aria-label="Tap to speak">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/>
+            <path d="M19 11a7 7 0 0 1-14 0"/>
+            <path d="M12 18v4M9 22h6"/>
+          </svg>
+        </button>
+      </div>
+      <div class="mic-label" id="mic-label">TAP MIC TO SPEAK · TYPE BELOW</div>
+
+      <div class="wave" id="wave" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span>
+      </div>
+
+      <div class="transcript" id="transcript" aria-live="polite"></div>
+      <div class="hint-text" id="hint-text">Safe-mode active. Illegal or harmful requests are denied.</div>
+    </div>
+
+    <!-- RESPONSE PANEL -->
+    <div class="response-panel" id="response-panel">
+      <div class="response-header">
+        <span class="resp-label">SYSTEM RESPONSE</span>
+        <span class="resp-indicator" id="resp-indicator"></span>
+      </div>
+      <div class="response-bubble" id="response-bubble"></div>
+      <div class="response-meta" id="response-meta"></div>
+    </div>
+
+    <!-- COMMAND TOOLS -->
+    <section class="tools">
+      <div class="tools-head">
+        <h3 class="tools-title">SYSTEM MODULES</h3>
+        <span class="tools-line"></span>
+      </div>
+      <div class="tool-grid" id="tool-grid">
+        <button class="tool" data-tool="time" title="Current time"><span class="tool-code">01</span><span class="tool-name">TIME</span></button>
+        <button class="tool" data-tool="date" title="Today's date"><span class="tool-code">02</span><span class="tool-name">DATE</span></button>
+        <button class="tool" data-tool="calc" title="Calculator"><span class="tool-code">03</span><span class="tool-name">CALC</span></button>
+        <button class="tool" data-tool="note" title="Save a note"><span class="tool-code">04</span><span class="tool-name">NOTES</span></button>
+        <button class="tool" data-tool="weather" title="Weather"><span class="tool-code">05</span><span class="tool-name">WEATHER</span></button>
+        <button class="tool" data-tool="open" title="Open a website"><span class="tool-code">06</span><span class="tool-name">OPEN LINK</span></button>
+        <button class="tool" data-tool="builder" title="Build an app / HTML"><span class="tool-code">07</span><span class="tool-name">BUILDER</span></button>
+        <button class="tool" data-tool="deploy" title="Post project to GitHub"><span class="tool-code">08</span><span class="tool-name">DEPLOY</span></button>
+        <button class="tool" data-tool="system" title="Open/close apps, RAM"><span class="tool-code">09</span><span class="tool-name">SYSTEM</span></button>
+      </div>
+    </section>
+  </main>
+
+  <!-- PERSISTENT INPUT BAR (always visible, easy typing) -->
+  <form class="input-bar" id="input-form" autocomplete="off">
+    <span class="input-caret" aria-hidden="true">›</span>
+    <input id="text-input" type="text" placeholder="Type a command or ask anything…" enterkeyhint="send" aria-label="Ask Jarvis" />
+    <button type="button" class="input-act" id="input-mic" aria-label="Speak" title="Speak">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 11a7 7 0 0 1-14 0"/><path d="M12 18v4M9 22h6"/></svg>
+    </button>
+    <button type="submit" class="input-send">SEND</button>
+  </form>
+
+  <!-- COMMAND LIST PANEL -->
+  <div id="commands-panel" class="panel commands-panel hidden">
+    <div class="panel-header">
+      <span class="panel-title">Command List</span>
+      <button class="panel-close" id="commands-close" title="Close">✕</button>
+    </div>
+    <div class="panel-body" id="commands-list"></div>
+  </div>
+
+  <!-- BUILDER PANEL -->
+  <div id="builder-panel" class="panel hidden">
+    <div class="panel-header">
+      <span class="panel-title">App Builder</span>
+      <button class="panel-close" id="builder-close" title="Close">✕</button>
+    </div>
+    <div class="panel-body">
+      <div class="field">
+        <label>Describe the app / HTML you want</label>
+        <textarea id="build-desc" rows="3" placeholder="e.g. a todo list app with a dark neon theme and local storage…"></textarea>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="build-go">GENERATE</button>
+        <button class="btn btn-ghost" id="build-preview-toggle">HIDE PREVIEW</button>
+        <button class="btn btn-ghost" id="build-download">DOWNLOAD .HTML</button>
+        <button class="btn btn-ghost" id="build-to-deploy">POST TO GITHUB</button>
+      </div>
+      <p class="status" id="build-status"></p>
+      <div class="build-preview" id="build-preview">
+        <iframe id="build-frame" sandbox="allow-scripts" title="Project preview"></iframe>
+      </div>
+      <pre class="build-code" id="build-code">No project built yet. Describe what you want and press GENERATE.</pre>
+    </div>
+  </div>
+
+  <!-- DEPLOY PANEL -->
+  <div id="deploy-panel" class="panel hidden">
+    <div class="panel-header">
+      <span class="panel-title">Deploy — GitHub</span>
+      <button class="panel-close" id="deploy-close" title="Close">✕</button>
+    </div>
+    <div class="panel-body">
+      <p class="hint">Pushes the project from <b>Builder</b> (or this app's own files) to a GitHub repository — creating the repo if needed — and can attach an APK file to a GitHub Release.</p>
+      <div class="field">
+        <label>GitHub token (PAT)</label>
+        <input type="password" id="gh-token" placeholder="ghp_… or github_pat_…" autocomplete="off" />
+        <span class="key-note">Stored on this device only. Needs repo Contents read/write scope.</span>
+      </div>
+      <div class="field">
+        <label>Repository name</label>
+        <input id="gh-repo" placeholder="my-jarvis-app" />
+      </div>
+      <div class="field">
+        <label>Branch</label>
+        <input id="gh-branch" placeholder="main" />
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="gh-push">PUSH PROJECT</button>
+      </div>
+      <div class="field">
+        <label>APK (optional — attach to a release)</label>
+        <input type="file" id="apk-file" accept=".apk,application/vnd.android.package-archive" />
+      </div>
+      <div class="actions">
+        <button class="btn btn-ghost" id="gh-release">ATTACH APK TO RELEASE</button>
+      </div>
+      <p class="status" id="gh-status"></p>
+    </div>
+  </div>
+
+  <!-- SYSTEM PANEL -->
+  <div id="system-panel" class="panel hidden">
+    <div class="panel-header">
+      <span class="panel-title">System Control</span>
+      <button class="panel-close" id="system-close" title="Close">✕</button>
+    </div>
+    <div class="panel-body">
+      <div class="sys-ram">
+        <div class="sys-ram-info" id="sys-ram-info">—</div>
+        <button class="btn btn-primary" id="sys-clear-ram">CLEAR RAM</button>
+        <button class="btn btn-ghost" id="sys-refresh">REFRESH</button>
+      </div>
+      <div class="sys-apps" id="sys-apps"><p class="empty">Loading installed apps…</p></div>
+    </div>
+  </div>
+
+  <!-- HISTORY PANEL -->
+  <div id="history-panel" class="panel history-panel hidden">
+    <div class="panel-header">
+      <span class="panel-title">Conversation History</span>
+      <button class="panel-close" id="history-close" title="Close">✕</button>
+    </div>
+    <div class="panel-body" id="history-list">
+      <p class="empty">No conversations yet.</p>
+    </div>
+    <div class="panel-footer">
+      <button class="btn btn-ghost" id="history-clear">Clear All</button>
+    </div>
+  </div>
+
+  <!-- CREDITS POP-UP -->
+  <div id="credits-overlay" class="credits-overlay">
+    <div class="credits-card">
+      <div class="credits-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="10"/><path d="M12 2v20M2 12h20"/></svg>
+      </div>
+      <div class="credits-title">CREDITS</div>
+      <p class="credits-msg">
+        Jarvis app was made by two users:<br /><br />
+        <b>user 1: shakamarrol</b><br />
+        <b>user 2: antiGem</b>
+      </p>
+      <button class="btn btn-primary credits-ok" id="credits-ok">OK</button>
+    </div>
+  </div>
+
+  <!-- DENIED / SAFETY OVERLAY -->
+  <div id="denied-overlay" class="denied-overlay" hidden>
+    <div class="denied-card">
+      <div class="denied-icon">⛔</div>
+      <h2 class="denied-title">Request Denied</h2>
+      <p class="denied-msg" id="denied-msg"></p>
+      <p class="denied-note">Jarvis cannot help with illegal, harmful, or dangerous requests.</p>
+      <button class="btn btn-primary" id="denied-ok">I Understand</button>
+    </div>
+  </div>
+
+  <!-- TOOL MODALS (simple) -->
+  <div id="tool-modal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="modal-title" id="modal-title">Tool</span>
+        <button class="modal-close" id="modal-close">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <audio id="tts-audio" preload="auto"></audio>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
