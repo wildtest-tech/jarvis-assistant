@@ -90,6 +90,7 @@ class WakeWordService : Service() {
     private var destroyed = false
     private var failStreak = 0
     private var sessionStartedAt = 0L
+    private var lastCallbackAt = 0L
     private var pendingWake: String? = null
     private val handler = Handler(Looper.getMainLooper())
     /** The activation phrase - "Jarvis", "hello jarvis", or whatever the user set. */
@@ -105,6 +106,18 @@ class WakeWordService : Service() {
 
     private val resumeRunnable = Runnable {
         if (!pauseRequested && !destroyed && !listening && !OverlayHud.isVisible()) listenOnce()
+    }
+
+    /**
+     * Safety net: some OEM recognizers go completely silent instead of calling
+     * back with an error. Without this the loop would die (mic stuck on or off).
+     */
+    private val watchdog = Runnable {
+        if (destroyed || pauseRequested) return@Runnable
+        if (listening && System.currentTimeMillis() - lastCallbackAt > 40_000) {
+            destroyRecognizer()
+            scheduleRestart(500)
+        }
     }
 
     override fun onCreate() {
@@ -145,6 +158,20 @@ class WakeWordService : Service() {
 
     // ---------------------------------------------------------------- listening loop
 
+    /**
+     * Reuses ONE recognizer across sessions. The previous version destroyed and
+     * rebuilt the recognizer on every cycle: destroy() releases the mic (privacy
+     * indicator OFF) and create+startListening re-acquires it (ON) - repeated
+     * every few seconds, that was the mic on/off spam when leaving the app.
+     */
+    private fun ensureRecognizer(): SpeechRecognizer {
+        recognizer?.let { return it }
+        val r = SpeechRecognizer.createSpeechRecognizer(this)
+        r.setRecognitionListener(listener)
+        recognizer = r
+        return r
+    }
+
     private fun listenOnce() {
         if (destroyed || listening || pauseRequested) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -154,12 +181,10 @@ class WakeWordService : Service() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) return
 
         try {
-            destroyRecognizer()
-            val r = SpeechRecognizer.createSpeechRecognizer(this)
-            recognizer = r
-            r.setRecognitionListener(listener)
+            val r = ensureRecognizer()
             listening = true
             sessionStartedAt = System.currentTimeMillis()
+            lastCallbackAt = sessionStartedAt
             r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -168,20 +193,33 @@ class WakeWordService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                // Keep the session open longer between words so the mic indicator
-                // stays steady instead of flickering on/off every second.
+                // Long windows: one session now stays open for many seconds of
+                // silence, so the mic indicator sits STEADY instead of pulsing
+                // on/off with every short session.
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                    5_000L
+                )
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    2_500L
+                    10_000L
                 )
                 putExtra(
                     RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                    1_500L
+                    7_500L
                 )
             })
+            handler.removeCallbacks(watchdog)
+            handler.postDelayed(watchdog, 45_000)
         } catch (e: Exception) {
             listening = false
-            scheduleRestart(2_000)
+            // Broken instance - drop it so the next attempt builds a fresh one.
+            try {
+                recognizer?.destroy()
+            } catch (_: Exception) {
+            }
+            recognizer = null
+            scheduleRestart(1_500)
         }
     }
 
@@ -224,6 +262,7 @@ class WakeWordService : Service() {
 
     private val listener = object : RecognitionListener {
         override fun onPartialResults(partialResults: Bundle?) {
+            lastCallbackAt = System.currentTimeMillis()
             val t = textOf(partialResults) ?: return
             failStreak = 0
             // Keep listening after the wake word so the rest of the sentence
@@ -237,22 +276,25 @@ class WakeWordService : Service() {
 
         override fun onResults(results: Bundle?) {
             handler.removeCallbacks(finalizeWake)
+            lastCallbackAt = System.currentTimeMillis()
             val final = textOf(results)
             val pending = pendingWake
             if (pending != null || (final != null && wakeRegex.containsMatchIn(final))) {
                 openHud(if (!final.isNullOrBlank()) final else pending ?: "")
             } else {
-                // Normal session end with no wake word: KEEP THE LOOP ALIVE.
-                // (Previously this path never restarted - the wake loop died here.)
+                // Normal session end with no wake word: KEEP THE LOOP ALIVE and
+                // resume almost instantly (same recognizer, ~150ms gap) so the
+                // mic indicator stays visually steady.
                 pendingWake = null
                 listening = false
                 failStreak = 0
-                scheduleRestart(500)
+                scheduleRestart(150)
             }
         }
 
         override fun onError(error: Int) {
             listening = false
+            lastCallbackAt = System.currentTimeMillis()
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                 stopSelf()
                 return
@@ -264,22 +306,53 @@ class WakeWordService : Service() {
                 finalizeWake.run()
                 return
             }
-            // Exponential backoff: quick consecutive failures (speech timeout,
-            // recognizer busy) slow the loop down instead of spamming the mic.
-            val quickFail = System.currentTimeMillis() - sessionStartedAt < 3_000
-            failStreak = if (quickFail) failStreak + 1 else 0
-            val delay = when {
-                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2_500L
-                else -> (700L * (1 shl failStreak.coerceAtMost(3))).coerceAtLeast(700L)
+            when (error) {
+                // Nobody spoke / nothing matched - a NORMAL end of session, not a
+                // failure. Restart right away so the mic barely dips.
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                SpeechRecognizer.ERROR_NO_MATCH -> scheduleRestart(200)
+
+                // Contested or broken recognizer state: destroy it so the next
+                // attempt starts from a clean instance (with a cooling-off gap).
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                    try {
+                        recognizer?.destroy()
+                    } catch (_: Exception) {
+                    }
+                    recognizer = null
+                    scheduleRestart(2_500)
+                }
+
+                SpeechRecognizer.ERROR_CLIENT -> {
+                    try {
+                        recognizer?.destroy()
+                    } catch (_: Exception) {
+                    }
+                    recognizer = null
+                    scheduleRestart(700)
+                }
+
+                else -> {
+                    // Exponential backoff for repeated unknown failures.
+                    val quickFail = System.currentTimeMillis() - sessionStartedAt < 3_000
+                    failStreak = if (quickFail) failStreak + 1 else 0
+                    scheduleRestart(
+                        (700L * (1 shl failStreak.coerceAtMost(3))).coerceAtLeast(700L)
+                    )
+                }
             }
-            scheduleRestart(delay)
         }
 
-        override fun onEndOfSpeech() {}
+        override fun onEndOfSpeech() {
+            lastCallbackAt = System.currentTimeMillis()
+        }
         override fun onReadyForSpeech(params: Bundle?) {
             sessionStartedAt = System.currentTimeMillis()
+            lastCallbackAt = sessionStartedAt
         }
-        override fun onBeginningOfSpeech() {}
+        override fun onBeginningOfSpeech() {
+            lastCallbackAt = System.currentTimeMillis()
+        }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -291,6 +364,7 @@ class WakeWordService : Service() {
     }
 
     private fun destroyRecognizer() {
+        handler.removeCallbacks(watchdog)
         try {
             recognizer?.cancel()
             recognizer?.destroy()
