@@ -4,14 +4,20 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.GeolocationPermissions
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -29,6 +35,7 @@ class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private val reqMic = 4101
+    private val reqLoc = 4102
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -46,6 +53,14 @@ class MainActivity : Activity() {
 
         webView.webViewClient = WebViewClient()
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String,
+                callback: GeolocationPermissions.Callback
+            ) {
+                // navigator.geolocation fallback (used when the bridge is absent)
+                callback.invoke(origin, true, false)
+            }
+
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
                     val wanted = arrayOf(
@@ -86,6 +101,12 @@ class MainActivity : Activity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == reqLoc) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults.any { it == PackageManager.PERMISSION_GRANTED }
+            if (granted) fetchLocation() else pushLocation(null)
+            return
+        }
         if (requestCode == reqMic) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 enableWakeWord()
@@ -130,6 +151,13 @@ class MainActivity : Activity() {
         if (OverlayHud.isVisible()) OverlayHud.hide()
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Release the in-app speech recognizer BEFORE the wake loop takes over
+        // the mic - two clients fighting right at close = mic indicator spam.
+        NativeSpeech.stop()
+    }
+
     override fun onStop() {
         super.onStop()
         // App fully hidden -> wake word "Jarvis" works again (if enabled).
@@ -143,6 +171,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        NativeSpeech.stop()
         try {
             tts?.stop()
             tts?.shutdown()
@@ -157,6 +186,101 @@ class MainActivity : Activity() {
             try {
                 webView.evaluateJavascript(
                     "window.__jarvisOnSpeakEnd && window.__jarvisOnSpeakEnd();",
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- location (weather)
+
+    private fun requestLocation() {
+        val fine =
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse =
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) {
+            // Triggers the Android location permission dialog (weather asks for it).
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ),
+                reqLoc
+            )
+            return
+        }
+        fetchLocation()
+    }
+
+    private fun fetchLocation() {
+        val lm = getSystemService(android.content.Context.LOCATION_SERVICE) as LocationManager
+        var best: Location? = null
+        for (n in listOf(
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.GPS_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER
+        )) {
+            try {
+                val l = lm.getLastKnownLocation(n)
+                if (l != null && (best == null || l.time > best.time)) best = l
+            } catch (_: Exception) {
+            }
+        }
+        // Fresh-enough cached fix -> instant answer.
+        if (best != null && System.currentTimeMillis() - best.time < 10 * 60 * 1000) {
+            pushLocation(best)
+            return
+        }
+        // Otherwise wait up to 8 seconds for a single update.
+        val handler = Handler(Looper.getMainLooper())
+        var done = false
+        val finish: (Location?) -> Unit = { loc ->
+            if (!done) {
+                done = true
+                handler.removeCallbacksAndMessages(null)
+                pushLocation(loc)
+            }
+        }
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) = finish(location)
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+        handler.postDelayed({ finish(null) }, 8_000)
+        try {
+            when {
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ->
+                    lm.requestSingleUpdate(
+                        LocationManager.GPS_PROVIDER, listener, Looper.getMainLooper()
+                    )
+
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ->
+                    lm.requestSingleUpdate(
+                        LocationManager.NETWORK_PROVIDER, listener, Looper.getMainLooper()
+                    )
+
+                else -> finish(null)
+            }
+        } catch (_: Exception) {
+            finish(null)
+        }
+    }
+
+    private fun pushLocation(loc: Location?) {
+        val json = if (loc != null) {
+            "{\"lat\":${loc.latitude},\"lon\":${loc.longitude},\"acc\":${loc.accuracy}}"
+        } else {
+            "{\"error\":\"unavailable\"}"
+        }
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "window.__jarvisOnLocation && window.__jarvisOnLocation($json);",
                     null
                 )
             } catch (_: Exception) {
@@ -214,6 +338,12 @@ class MainActivity : Activity() {
         }
 
         /** Web Settings toggle: turn the always-on wake word (and its mic) on/off. */
+        /** Async location request -> delivered via window.__jarvisOnLocation({...}). */
+        @JavascriptInterface
+        fun getLocation() {
+            runOnUiThread { requestLocation() }
+        }
+
         @JavascriptInterface
         fun saveWake(enabled: Boolean) {
             Prefs.setWakeEnabled(this@MainActivity, enabled)

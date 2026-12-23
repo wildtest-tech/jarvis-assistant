@@ -514,6 +514,164 @@ Keep answers concise but useful. Format clearly.`;
     deniedOverlay.hidden = true;
   }
 
+  // ---------- WEATHER / LOCATION ----------
+  // Free, key-less services: Open-Meteo (forecast), Open-Meteo geocoding,
+  // BigDataCloud (reverse geocode). Location: native bridge -> browser geo.
+
+  const WMO_CODES = {
+    0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Foggy", 48: "Depositing rime fog",
+    51: "Light drizzle", 53: "Moderate drizzle", 55: "Dense drizzle",
+    56: "Light freezing drizzle", 57: "Dense freezing drizzle",
+    61: "Slight rain", 63: "Moderate rain", 65: "Heavy rain",
+    66: "Light freezing rain", 67: "Heavy freezing rain",
+    71: "Slight snowfall", 73: "Moderate snowfall", 75: "Heavy snowfall",
+    77: "Snow grains",
+    80: "Slight rain showers", 81: "Moderate rain showers", 82: "Violent rain showers",
+    85: "Slight snow showers", 86: "Heavy snow showers",
+    95: "Thunderstorm", 96: "Thunderstorm with slight hail", 99: "Thunderstorm with heavy hail",
+  };
+
+  let pendingLocation = null;
+  let locationTimer = null;
+
+  function settleLocation(val) {
+    if (!pendingLocation) return;
+    clearTimeout(locationTimer);
+    locationTimer = null;
+    const cb = pendingLocation;
+    pendingLocation = null;
+    cb(val);
+  }
+
+  /** Resolves {lat, lon} or null. In the Android app this triggers the native
+   *  location-permission prompt; in a browser it uses navigator.geolocation. */
+  function getMyLocation() {
+    return new Promise((resolve) => {
+      if (pendingLocation) { resolve(null); return; } // one request at a time
+      pendingLocation = resolve;
+      locationTimer = setTimeout(() => settleLocation(null), 12000);
+      if (bridge && typeof bridge.getLocation === "function") {
+        try { bridge.getLocation(); } catch { settleLocation(null); }
+      } else if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => settleLocation({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
+          () => settleLocation(null),
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+        );
+      } else settleLocation(null);
+    });
+  }
+
+  // Called by the native app with {"lat":..,"lon":..} or {"error":".."}.
+  window.__jarvisOnLocation = function (json) {
+    try {
+      const o = typeof json === "string" ? JSON.parse(json) : json;
+      if (o && typeof o.lat === "number" && typeof o.lon === "number") {
+        settleLocation({ lat: o.lat, lon: o.lon });
+      } else settleLocation(null);
+    } catch { settleLocation(null); }
+  };
+
+  async function geocodeCity(city) {
+    const r = await fetch(
+      "https://geocoding-api.open-meteo.com/v1/search?name=" +
+      encodeURIComponent(city) + "&count=1&language=en&format=json"
+    );
+    const j = await r.json();
+    const g = j.results && j.results[0];
+    if (!g) return null;
+    return {
+      name: [g.name, g.admin1, g.country].filter(Boolean).join(", "),
+      lat: g.latitude,
+      lon: g.longitude,
+    };
+  }
+
+  async function reversePlace(lat, lon) {
+    try {
+      const r = await fetch(
+        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`
+      );
+      const j = await r.json();
+      return [j.city || j.locality, j.principalSubdivision, j.countryName]
+        .filter(Boolean).join(", ") || null;
+    } catch { return null; }
+  }
+
+  async function forecast(lat, lon) {
+    const r = await fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m" +
+      "&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
+    );
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    const c = (j && j.current) || {};
+    const d = (j && j.daily) || {};
+    return {
+      temp: c.temperature_2m, feels: c.apparent_temperature,
+      humidity: c.relative_humidity_2m, wind: c.wind_speed_10m, code: c.weather_code,
+      min: d.temperature_2m_min && d.temperature_2m_min[0],
+      max: d.temperature_2m_max && d.temperature_2m_max[0],
+    };
+  }
+
+  function weatherDone(msg, denied) {
+    showResponse(msg, !!denied);
+    pushHistory("assistant", msg, !!denied);
+    speak(msg);
+    setStatus("STANDBY", "Awaiting input");
+  }
+
+  async function fetchWeather(city) {
+    setStatus("PROCESSING", "Fetching weather…");
+    try {
+      let place;
+      if (city) {
+        place = await geocodeCity(city);
+        if (!place) { weatherDone(`I couldn't find a city named "${city}". Try "weather in Paris" for example.`); return; }
+      } else {
+        showResponse("I need your location for local weather — allow the location permission when Android asks.");
+        const pos = await getMyLocation();
+        if (!pos) {
+          weatherDone("Location unavailable. Allow the location permission (Settings ▸ Apps ▸ J.A.R.V.I.S. ▸ Permissions ▸ Location) and ask again.");
+          return;
+        }
+        const named = await reversePlace(pos.lat, pos.lon);
+        place = { name: named || "your location", lat: pos.lat, lon: pos.lon };
+      }
+      const w = await forecast(place.lat, place.lon);
+      const desc = WMO_CODES[w.code] || "Conditions unknown";
+      const lines = [`Weather in ${place.name}: ${desc}.`];
+      if (w.temp != null) lines.push(`Temperature ${w.temp}°C, feels like ${w.feels != null ? w.feels + "°C" : "n/a"}.`);
+      if (w.humidity != null) lines.push(`Humidity ${w.humidity}%, wind ${w.wind != null ? w.wind + " km/h" : "n/a"}.`);
+      if (w.min != null && w.max != null) lines.push(`Today ${w.min}°C to ${w.max}°C.`);
+      weatherDone(lines.join("\n"));
+    } catch (e) {
+      weatherDone("Weather service unavailable right now: " + ((e && e.message) || e));
+    }
+  }
+
+  async function fetchWhereAmI() {
+    setStatus("PROCESSING", "Finding location…");
+    try {
+      const pos = await getMyLocation();
+      if (!pos) {
+        weatherDone("Location unavailable. Allow the location permission (Settings ▸ Apps ▸ J.A.R.V.I.S. ▸ Permissions ▸ Location) and try again.");
+        return;
+      }
+      const named = await reversePlace(pos.lat, pos.lon);
+      weatherDone(
+        named
+          ? `You are in ${named}. (Coordinates ${pos.lat.toFixed(3)}, ${pos.lon.toFixed(3)})`
+          : `Your coordinates: ${pos.lat.toFixed(3)}, ${pos.lon.toFixed(3)} — city name lookup unavailable.`
+      );
+    } catch (e) {
+      weatherDone("Location error: " + ((e && e.message) || e));
+    }
+  }
+
   // ---------- LOCAL COMMANDS / TOOLS ----------
   function tryLocalCommand(text) {
     const t = text.toLowerCase().trim();
@@ -530,6 +688,19 @@ Keep answers concise but useful. Format clearly.`;
       const now = new Date();
       const dateStr = now.toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" });
       return { text: `Today is ${dateStr}.`, speak: `Today is ${dateStr}.` };
+    }
+
+    // weather — city name, or current location (asks location permission)
+    const mWeather = t.match(/^(?:what(?:'s| is)?(?: the)? weather|weather(?: today)?|how(?:'s| is) the weather|temperature|how (?:hot|cold) is it)(?:\s+(?:in|for|at)\s+(.+?))?\??$/);
+    if (mWeather) {
+      fetchWeather(mWeather[2] ? mWeather[2].trim() : null);
+      return { text: "Checking the weather…", speak: false };
+    }
+
+    // city information: which city am I in (needs location permission)
+    if (/^(where am i|my location|what city am i in|which city am i in)\??$/.test(t)) {
+      fetchWhereAmI();
+      return { text: "Finding your location…", speak: false };
     }
 
     // who are you
@@ -915,6 +1086,9 @@ Keep answers concise but useful. Format clearly.`;
       { label: "Today's date", hint: "what is the date", cmd: "what is the date" },
       { label: "Identify yourself", hint: "who are you", cmd: "who are you" },
       { label: "Greeting", hint: "hello", cmd: "hello" },
+      { label: "Weather — my location", hint: "what's the weather", cmd: "what's the weather" },
+      { label: "Weather — a city", hint: "what's the weather in London", cmd: "what's the weather in London" },
+      { label: "Which city am I in?", hint: "where am i", cmd: "where am i" },
     ]},
     { title: "TOOLS", items: [
       { label: "Calculator", hint: "calculate 12 * 5 + 3", cmd: "calculate 12 * 5 + 3" },

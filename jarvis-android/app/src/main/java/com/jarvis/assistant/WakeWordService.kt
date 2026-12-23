@@ -45,6 +45,7 @@ class WakeWordService : Service() {
             val s = instance ?: return
             s.handler.post {
                 s.handler.removeCallbacks(s.restartRunnable)
+                s.handler.removeCallbacks(s.resumeRunnable)
                 s.destroyRecognizer()
             }
         }
@@ -65,15 +66,17 @@ class WakeWordService : Service() {
             }
         }
 
-        /** Resumes the wake loop without starting a new service (safe from background). */
+        /**
+         * Resumes the wake loop without starting a new service (safe from background).
+         * Starts after a short grace period so the mic is fully released by the
+         * just-closed activity - starting too fast caused recognizer-busy errors
+         * and a burst of mic-indicator flicker when closing the app.
+         */
         fun resume() {
             pauseRequested = false
             val s = instance ?: return
-            s.handler.post {
-                if (!pauseRequested && !s.destroyed && !s.listening && !OverlayHud.isVisible()) {
-                    s.listenOnce()
-                }
-            }
+            s.handler.removeCallbacks(s.resumeRunnable)
+            s.handler.postDelayed(s.resumeRunnable, 1_500)
         }
 
         fun stop(c: Context) {
@@ -95,6 +98,10 @@ class WakeWordService : Service() {
         if (!pauseRequested && !listening && !OverlayHud.isVisible()) listenOnce()
     }
 
+    private val resumeRunnable = Runnable {
+        if (!pauseRequested && !destroyed && !listening && !OverlayHud.isVisible()) listenOnce()
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -105,8 +112,12 @@ class WakeWordService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Resumes listening after the overlay hides (start() is called again then),
-        // but never while the app itself is open (pauseRequested).
-        if (!pauseRequested && !listening && !OverlayHud.isVisible()) listenOnce()
+        // but never while the app itself is open (pauseRequested). The short delay
+        // lets the previous recognizer fully release the mic first.
+        if (!pauseRequested && !listening && !OverlayHud.isVisible()) {
+            handler.removeCallbacks(resumeRunnable)
+            handler.postDelayed(resumeRunnable, 800)
+        }
         return START_STICKY
     }
 
