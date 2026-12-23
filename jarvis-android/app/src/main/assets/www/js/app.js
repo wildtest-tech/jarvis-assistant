@@ -27,6 +27,7 @@
     voiceReplies: true,
     voiceName: "", // speechSynthesis voice name
     wakeEnabled: true, // Android: always-on wake word ("Jarvis")
+    wakePhrase: "Jarvis", // Android: the specific word/phrase that activates Jarvis
     ghToken: "",
     ghRepo: "jarvis-project",
     ghBranch: "main",
@@ -207,6 +208,7 @@ Keep answers concise but useful. Format clearly.`;
     $("ai-base").value = config.baseUrl || (PROVIDERS[config.provider] || PROVIDERS.openai).base;
     $("voice-replies").checked = !!config.voiceReplies;
     $("wake-enabled").checked = config.wakeEnabled !== false;
+    $("wake-phrase").value = config.wakePhrase || "Jarvis";
     void def;
   }
   function readSettingsForm() {
@@ -217,6 +219,7 @@ Keep answers concise but useful. Format clearly.`;
     config.baseUrl = $("ai-base").value.trim() || def.base;
     config.voiceReplies = $("voice-replies").checked;
     config.wakeEnabled = $("wake-enabled").checked;
+    config.wakePhrase = ($("wake-phrase").value || "").trim() || "Jarvis";
     const vs = $("voice-select");
     config.voiceName = vs.value || "";
     saveConfig();
@@ -1159,19 +1162,26 @@ Keep answers concise but useful. Format clearly.`;
   // ---------- MIC BUTTON WIRING ----------
   function wireMicButton(el) {
     if (!el) return;
+    // One reliable trigger: the click event. pointerdown only arms the
+    // optional press-and-hold (>=350ms starts listening while held).
+    // The old pointerup path silently ate taps on pointercancel/leave,
+    // which is why the mic needed two taps to activate.
     let pressTimer = null;
     let didHold = false;
-    el.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
+    el.addEventListener("pointerdown", () => {
       didHold = false;
-      pressTimer = setTimeout(() => { didHold = true; startListening(); }, 200);
-    });
-    el.addEventListener("pointerup", (e) => {
-      e.preventDefault();
       clearTimeout(pressTimer);
-      if (!didHold) startListening(); // tap toggles listening
+      pressTimer = setTimeout(() => { didHold = true; startListening(); }, 350);
     });
-    el.addEventListener("pointerleave", () => clearTimeout(pressTimer));
+    const cancelPress = () => clearTimeout(pressTimer);
+    el.addEventListener("pointerup", cancelPress);
+    el.addEventListener("pointercancel", cancelPress);
+    el.addEventListener("pointerleave", cancelPress);
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (didHold) { didHold = false; return; } // hold already started it
+      startListening();
+    });
   }
 
   // Native (Android) speech-to-text result lands here
@@ -1654,6 +1664,9 @@ Keep answers concise but useful. Format clearly.`;
       }
       if (bridge && typeof bridge.saveWake === "function") {
         try { bridge.saveWake(config.wakeEnabled !== false); } catch {}
+      }
+      if (bridge && typeof bridge.saveWakePhrase === "function") {
+        try { bridge.saveWakePhrase(config.wakePhrase || "Jarvis"); } catch {}
       }
       $("settings-status").textContent = "Settings saved.";
       $("settings-status").className = "status ok";

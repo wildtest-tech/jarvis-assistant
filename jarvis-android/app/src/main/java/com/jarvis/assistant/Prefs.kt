@@ -29,6 +29,13 @@ object Prefs {
     fun baseUrl(c: Context): String = sp(c).getString("baseUrl", "") ?: ""
     fun voiceReplies(c: Context): Boolean = sp(c).getBoolean("voiceReplies", true)
     fun wakeEnabled(c: Context): Boolean = sp(c).getBoolean("wakeEnabled", true)
+    fun wakePhrase(c: Context): String =
+        sp(c).getString("wakePhrase", "Jarvis")?.trim()?.takeIf { it.isNotEmpty() } ?: "Jarvis"
+    fun setWakePhrase(c: Context, phrase: String) {
+        sp(c).edit()
+            .putString("wakePhrase", phrase.trim().takeIf { it.isNotEmpty() } ?: "Jarvis")
+            .apply()
+    }
     fun setWakeEnabled(c: Context, enabled: Boolean) {
         sp(c).edit().putBoolean("wakeEnabled", enabled).apply()
     }

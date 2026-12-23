@@ -17,7 +17,10 @@ object NativeSpeech {
 
     private var recognizer: SpeechRecognizer? = null
 
-    fun start(activity: Activity, onResult: (String) -> Unit) {
+    fun start(activity: Activity, onResult: (String) -> Unit) =
+        startInternal(activity, onResult, allowRetry = true)
+
+    private fun startInternal(activity: Activity, onResult: (String) -> Unit, allowRetry: Boolean) {
         stop()
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             onResult("")
@@ -40,6 +43,20 @@ object NativeSpeech {
             }
 
             override fun onError(error: Int) {
+                // First attempt right after opening the app often fails while the
+                // Google recognizer service warms up (CLIENT/BUSY), and NO_MATCH /
+                // SPEECH_TIMEOUT happen if speech starts a moment late. Retry once
+                // automatically so a single mic tap always works.
+                val retryable = error == SpeechRecognizer.ERROR_CLIENT ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                if (allowRetry && retryable) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        startInternal(activity, onResult, allowRetry = false)
+                    }, 350)
+                    return
+                }
                 stop()
                 onResult("")
             }
@@ -61,6 +78,15 @@ object NativeSpeech {
                 )
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Give the user time to answer the mic before it times out.
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    5_000L
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    3_500L
+                )
             })
         } catch (e: Exception) {
             stop()

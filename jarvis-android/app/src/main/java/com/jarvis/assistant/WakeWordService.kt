@@ -92,7 +92,12 @@ class WakeWordService : Service() {
     private var sessionStartedAt = 0L
     private var pendingWake: String? = null
     private val handler = Handler(Looper.getMainLooper())
-    private val wakeRegex = Regex("\\bjarvis\\b", RegexOption.IGNORE_CASE)
+    /** The activation phrase - "Jarvis", "hello jarvis", or whatever the user set. */
+    private val wakeRegex: Regex
+        get() = Regex(
+            "\\b" + Regex.escape(Prefs.wakePhrase(this)) + "\\b",
+            RegexOption.IGNORE_CASE
+        )
 
     private val restartRunnable = Runnable {
         if (!pauseRequested && !listening && !OverlayHud.isVisible()) listenOnce()

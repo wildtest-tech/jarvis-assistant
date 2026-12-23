@@ -408,18 +408,35 @@ object OverlayHud {
 
     // ---------------------------------------------------------------- helpers
 
+    private var ttsReady = false
+    private var pendingSpeak: String? = null
+
     private fun ensureTts(app: Context) {
         if (tts == null) {
             tts = TextToSpeech(app) { status ->
-                if (status == TextToSpeech.SUCCESS) tts?.language = Locale.US
+                ttsReady = status == TextToSpeech.SUCCESS
+                if (ttsReady) {
+                    tts?.language = Locale.US
+                    // Speak the queued "Yes?" once the engine is ready.
+                    pendingSpeak?.let { queued -> speakNow(queued) }
+                    pendingSpeak = null
+                }
             }
         }
     }
 
     private fun speak(text: String) {
-        val t = tts ?: return
         val app = appCtx ?: return
         if (!Prefs.voiceReplies(app)) return
+        if (!ttsReady) {
+            pendingSpeak = text // engine still warming up on first wake
+            return
+        }
+        speakNow(text)
+    }
+
+    private fun speakNow(text: String) {
+        val t = tts ?: return
         val clean = text.replace(Regex("\\s+"), " ").take(600)
         try {
             t.language = Locale.US

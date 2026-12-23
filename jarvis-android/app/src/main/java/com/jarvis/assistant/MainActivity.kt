@@ -338,6 +338,12 @@ class MainActivity : Activity() {
         }
 
         /** Web Settings toggle: turn the always-on wake word (and its mic) on/off. */
+        /** Custom activation phrase for the wake word ("Jarvis", "hello jarvis", ...). */
+        @JavascriptInterface
+        fun saveWakePhrase(phrase: String) {
+            Prefs.setWakePhrase(this@MainActivity, phrase)
+        }
+
         /** Async location request -> delivered via window.__jarvisOnLocation({...}). */
         @JavascriptInterface
         fun getLocation() {
